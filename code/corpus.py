@@ -102,10 +102,28 @@ def _read_text(path: Path) -> str:
         return handle.read()
 
 
+def _markdown_files(data_dir: Path) -> list[tuple[Path, Path]]:
+    """Return (absolute path, path relative to data_dir) for every .md file.
+
+    Path.rglob silently skips entries past MAX_PATH on Windows, which dropped
+    31 deep articles from a local checkout, so walk with the extended-length
+    prefix there and strip it again for the relative path.
+    """
+    root = os.fspath(data_dir.resolve())
+    walk_root = "\\\\?\\" + root if os.name == "nt" and not root.startswith("\\\\?\\") else root
+    found: list[tuple[Path, Path]] = []
+    for dirpath, _dirs, files in os.walk(walk_root):
+        for name in files:
+            if name.endswith(".md"):
+                full = os.path.join(dirpath, name)
+                rel = Path(os.path.relpath(full, walk_root))
+                found.append((Path(full), rel))
+    return sorted(found, key=lambda pair: pair[1].as_posix())
+
+
 def load_documents(data_dir: Path) -> list[Document]:
     docs: list[Document] = []
-    for path in sorted(data_dir.rglob("*.md")):
-        rel = path.relative_to(data_dir)
+    for path, rel in _markdown_files(data_dir):
         if path.name == "index.md" or rel.parts[0] not in COMPANY_BY_DIR:
             continue
         meta, body = parse_frontmatter(_read_text(path))
