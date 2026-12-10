@@ -41,7 +41,7 @@ ticket ──► safety.assess()  ── deterministic risk gate (regex, multili
 - **Single agent + tools, not a multi-agent graph.** One model with a search
   tool can reformulate queries and read full articles; extra agents add
   hand-offs and parsing failure points without a clear separation of duties.
-- **BM25, not embeddings.** ~740 keyword-heavy articles; BM25 is deterministic,
+- **BM25, not embeddings.** ~770 keyword-heavy articles; BM25 is deterministic,
   offline and explainable. The agent compensates for vocabulary gaps by
   re-querying (and translating non-English tickets into English keywords).
 - **Code decides the high-risk cases, the model decides the rest.** The gate
@@ -51,12 +51,23 @@ ticket ──► safety.assess()  ── deterministic risk gate (regex, multili
   tool results; contact details must exist verbatim in a cited article.
 - **Reproducibility.** `temperature=0`, fixed `seed`, pinned dependencies, and
   a content-addressed response cache (`.cache/llm`) so reruns are identical.
+- **Provider overload is expected, not exceptional.** The shared NVIDIA
+  endpoint answered 7 of 10 sample tickets with `503 queue max_wait_ms limit
+  reached` during testing. Three layers keep those tickets from becoming
+  generic escalations: jittered exponential backoff on 408/429/5xx
+  (`llm.call_with_retries`, honours `Retry-After`, bounded by
+  `AGENT_RETRY_DEADLINE_S`); a backup-model chain on the same endpoint
+  (`AGENT_FALLBACK_MODELS`, default Nemotron 3 Ultra then GLM 5.3 Flash; a
+  model that just failed is tried last for 5 minutes); and a second pipeline
+  pass that re-runs any ticket that still fell back on a provider error. Auth
+  and bad-request errors are never retried. Every trace records which model
+  produced each turn.
 
 ### Known limitations
 - Regex gate can miss paraphrased risk (mitigated: the model still sees the
   escalation policy) and can over-fire on words like "down".
 - Lexical retrieval misses synonyms the model does not think to try.
-- `product_area` labels are inferred from folder names plus three aliases
+- `product_area` labels are inferred from folder names plus four aliases
   observed in the sample; the hidden label set may differ.
 
 ## Setup

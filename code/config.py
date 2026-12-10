@@ -24,6 +24,7 @@ class Settings:
     request_timeout_s: float
     max_retries: int
     retry_deadline_s: float
+    fallback_models: tuple[str, ...]
     workers: int
     data_dir: Path
     cache_dir: Path
@@ -59,6 +60,12 @@ def _env_int(name: str, default: int) -> int:
     return int(os.environ.get(name, default))
 
 
+# Tried in order only when the primary model is still overloaded after its
+# retry budget. All are served by the same NVIDIA endpoint and key. Set
+# AGENT_FALLBACK_MODELS="" to disable.
+DEFAULT_FALLBACK_MODELS = "nvidia/nemotron-3-ultra-550b-a55b,z-ai/glm-5.3-flash"
+
+
 def load_settings() -> Settings:
     load_secret_file()
     return Settings(
@@ -71,7 +78,12 @@ def load_settings() -> Settings:
         max_tokens=_env_int("AGENT_MAX_TOKENS", 4096),
         request_timeout_s=float(os.environ.get("AGENT_TIMEOUT_S", "120")),
         max_retries=_env_int("AGENT_MAX_RETRIES", 8),
-        retry_deadline_s=float(os.environ.get("AGENT_RETRY_DEADLINE_S", "600")),
+        retry_deadline_s=float(os.environ.get("AGENT_RETRY_DEADLINE_S", "180")),
+        fallback_models=tuple(
+            m.strip()
+            for m in os.environ.get("AGENT_FALLBACK_MODELS", DEFAULT_FALLBACK_MODELS).split(",")
+            if m.strip()
+        ),
         workers=_env_int("AGENT_WORKERS", 4),
         data_dir=Path(os.environ.get("AGENT_DATA_DIR", REPO_ROOT / "data")),
         cache_dir=Path(os.environ.get("AGENT_CACHE_DIR", REPO_ROOT / ".cache" / "llm")),

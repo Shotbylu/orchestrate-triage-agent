@@ -10,6 +10,7 @@ import logging
 import os
 import random
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ class ToolCall:
 class AssistantTurn:
     content: str
     tool_calls: tuple[ToolCall, ...] = field(default_factory=tuple)
+    model: str = ""  # which model produced this turn (audit only, not sent back)
 
     def as_message(self) -> dict[str, object]:
         message: dict[str, object] = {"role": "assistant", "content": self.content or ""}
@@ -61,16 +63,17 @@ def _parse_arguments(raw: str) -> tuple[dict[str, object], str | None]:
     return parsed, None
 
 
-def turn_from_payload(payload: dict[str, object]) -> AssistantTurn:
+def turn_from_payload(payload: dict[str, object], model: str = "") -> AssistantTurn:
     calls = []
     for i, call in enumerate(payload.get("tool_calls") or []):
         fn = call.get("function", {})
         raw = fn.get("arguments") or "{}"
         args, error = _parse_arguments(raw)
         calls.append(ToolCall(call.get("id") or f"call_{i}", fn.get("name", ""), args, raw, error))
-    return AssistantTurn(content=str(payload.get("content") or ""), tool_calls=tuple(calls))
+    return AssistantTurn(content=str(payload.get("content") or ""), tool_calls=tuple(calls), model=model)
 
 
+DEMOTE_SECONDS = 300.0
 TRANSIENT_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
@@ -140,6 +143,9 @@ class NvidiaChatModel:
             max_retries=0,  # retries are handled by call_with_retries with longer, jittered backoff
         )
         self._settings = settings
+        self._models = (settings.model, *[m for m in settings.fallback_models if m != settings.model])
+        self._demoted_until: dict[str, float] = {}
+        self._demoted_lock = threading.Lock()
         self._cache_dir = settings.cache_dir
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -150,8 +156,34 @@ class NvidiaChatModel:
     def complete(
         self, messages: list[dict[str, object]], tools: list[dict[str, object]], tool_choice: object
     ) -> AssistantTurn:
+        last_error: Exception | None = None
+        for model in self._model_order():
+            try:
+                return self._complete_with(model, messages, tools, tool_choice)
+            except Exception as exc:  # noqa: BLE001 - re-raised below unless a backup can take over
+                status = getattr(exc, "status_code", None)
+                if not (is_transient(exc) or status == 404) or model == self._models[-1]:
+                    raise
+                log.warning("model %s unavailable (%s); switching to next model", model, status or type(exc).__name__)
+                with self._demoted_lock:
+                    self._demoted_until[model] = time.monotonic() + DEMOTE_SECONDS
+                last_error = exc
+        raise last_error or RuntimeError("no model configured")
+
+    def _model_order(self) -> list[str]:
+        """Primary first, but a model that just failed is tried last for a few
+        minutes so every call does not wait out the same overloaded queue."""
+        now = time.monotonic()
+        with self._demoted_lock:
+            healthy = [m for m in self._models if self._demoted_until.get(m, 0) <= now]
+            demoted = [m for m in self._models if m not in healthy]
+        return healthy + demoted
+
+    def _complete_with(
+        self, model: str, messages: list[dict[str, object]], tools: list[dict[str, object]], tool_choice: object
+    ) -> AssistantTurn:
         request = {
-            "model": self._settings.model,
+            "model": model,
             "messages": messages,
             "tools": tools,
             "tool_choice": tool_choice,
@@ -162,7 +194,7 @@ class NvidiaChatModel:
         cache_file = self._cache_path(request)
         cached = self._read_cache(cache_file)
         if cached is not None:
-            return turn_from_payload(cached)
+            return turn_from_payload(cached, model)
 
         response = call_with_retries(
             lambda: self._client.chat.completions.create(**request),
@@ -178,7 +210,7 @@ class NvidiaChatModel:
             ],
         }
         self._write_cache(cache_file, payload)
-        return turn_from_payload(payload)
+        return turn_from_payload(payload, model)
 
     @staticmethod
     def _read_cache(path: Path) -> dict[str, object] | None:

@@ -377,3 +377,58 @@ def test_pipeline_retries_tickets_that_hit_provider_errors(tmp_path, corpus, ind
     ticket = Ticket(row=1, issue="please pause our subscription", subject="", company="HackerRank")
     [result] = pipeline.run_tickets(agent, [ticket], tmp_path, workers=1)
     assert result.source == "agent" and result.decision.status.value == "replied"
+
+
+def test_switches_to_backup_model_when_primary_stays_overloaded(tmp_path, monkeypatch):
+    import dataclasses
+    from types import SimpleNamespace
+
+    import llm
+    from config import load_settings
+
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    settings = dataclasses.replace(
+        load_settings(), api_key="nvapi-" + "x" * 40, cache_dir=tmp_path, max_retries=2,
+        model="primary/model", fallback_models=("backup/model",),
+    )
+    model = llm.NvidiaChatModel(settings)
+    seen = []
+
+    def create(**request):
+        seen.append(request["model"])
+        if request["model"] == "primary/model":
+            raise _FakeStatusError(503)
+        message = SimpleNamespace(content="", tool_calls=[])
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    model._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    turn = model.complete([{"role": "user", "content": "hi"}], [], "auto")
+    assert turn.model == "backup/model"
+    assert seen == ["primary/model"] * 3 + ["backup/model"]
+    # The overloaded primary is now tried last, so the next call goes straight to the backup.
+    model.complete([{"role": "user", "content": "again"}], [], "auto")
+    assert seen[-1] == "backup/model" and seen.count("primary/model") == 3
+
+
+def test_auth_error_does_not_switch_models(tmp_path):
+    import dataclasses
+    from types import SimpleNamespace
+
+    import llm
+    from config import load_settings
+
+    settings = dataclasses.replace(
+        load_settings(), api_key="nvapi-" + "x" * 40, cache_dir=tmp_path,
+        model="primary/model", fallback_models=("backup/model",),
+    )
+    model = llm.NvidiaChatModel(settings)
+    seen = []
+
+    def create(**request):
+        seen.append(request["model"])
+        raise _FakeStatusError(401)
+
+    model._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(_FakeStatusError):
+        model.complete([{"role": "user", "content": "hi"}], [], "auto")
+    assert seen == ["primary/model"]

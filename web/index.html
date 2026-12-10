@@ -142,6 +142,7 @@ function renderResult(r) {
   });
   parts.push(el("h2", {}, "Agent steps"), ol);
   const notes = [`${r.seconds}s`, r.source === "fallback" ? `safe fallback used (${(r.notes || []).join("; ") || "no reason given"})` : "validated agent decision"];
+  if (r.models && r.models.length) notes.push(`answered by ${r.models.map((m) => m.split("/").pop()).join(" + ")}`);
   if (r.rejections.length) notes.push(`${r.rejections.length} submission(s) rejected by validators and corrected`);
   if (r.forced_escalation) notes.push("escalation forced by the deterministic risk gate");
   parts.push(el("div", { class: "meta" }, notes.join(" · ")));

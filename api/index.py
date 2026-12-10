@@ -30,8 +30,8 @@ sys.path.insert(0, str(ROOT / "code"))
 os.environ.setdefault("AGENT_CACHE_DIR", "/tmp/llm-cache" if os.environ.get("VERCEL") else str(ROOT / ".cache" / "llm"))
 os.environ.setdefault("AGENT_MAX_STEPS", "6")
 # A Vercel function has 300 s in total, so wait out provider overload for at
-# most 60 s per model call rather than the CLI default of 10 minutes.
-os.environ.setdefault("AGENT_RETRY_DEADLINE_S", "60")
+# most 45 s per model before trying the backup model rather than the CLI default of 10 minutes.
+os.environ.setdefault("AGENT_RETRY_DEADLINE_S", "45")
 
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
@@ -169,5 +169,6 @@ def triage(body: TriageRequest, request: Request) -> dict[str, object]:
         "notes": list(result.notes),
         "steps": [s for s in trace.steps if "tool" in s],
         "rejections": trace.rejections,
+        "models": sorted(set(trace.models)),
         "seconds": round(time.monotonic() - started, 1),
     }

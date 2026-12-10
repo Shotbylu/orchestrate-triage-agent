@@ -40,6 +40,7 @@ class Trace:
     prompt_injection: bool = False
     steps: list[dict[str, object]] = field(default_factory=list)
     rejections: list[list[str]] = field(default_factory=list)
+    models: list[str] = field(default_factory=list)  # model that produced each turn
     outcome: str = ""
 
 
@@ -73,6 +74,8 @@ class TriageAgent:
             must_submit = step >= self.max_steps - 2
             turn = self.model.complete(messages, TOOL_SPECS, FORCE_SUBMIT if must_submit else "auto")
             messages.append(turn.as_message())
+            if turn.model:
+                trace.models.append(turn.model)
             if not turn.tool_calls:
                 trace.steps.append({"step": step, "text_only": turn.content[:300]})
                 messages.append({"role": "user", "content": "Use the tools; finish by calling submit_triage."})
@@ -134,6 +137,7 @@ def trace_to_json(trace: Trace, result: TriageResult) -> str:
             "prompt_injection": trace.prompt_injection,
             "steps": trace.steps,
             "rejections": trace.rejections,
+            "models": trace.models,
             "outcome": trace.outcome,
             "source": result.source,
             "decision": result.decision.model_dump(mode="json"),
