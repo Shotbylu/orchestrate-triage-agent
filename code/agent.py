@@ -107,6 +107,9 @@ class TriageAgent:
         if problems:
             trace.rejections.append(problems)
             return "REJECTED. Fix these problems and call submit_triage again:\n- " + "\n- ".join(problems)
+        if ticket.company == "None" and not decision.cited_doc_ids and decision.product_area:
+            # No company and no supporting article: any area would be a guess.
+            decision = decision.model_copy(update={"product_area": ""})
         trace.outcome = f"accepted: {decision.status.value}"
         return TriageResult(ticket=ticket, decision=decision, source="agent")
 

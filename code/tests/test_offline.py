@@ -432,3 +432,16 @@ def test_auth_error_does_not_switch_models(tmp_path):
     with pytest.raises(_FakeStatusError):
         model.complete([{"role": "user", "content": "hi"}], [], "auto")
     assert seen == ["primary/model"]
+
+
+def test_area_is_cleared_for_uncited_ticket_without_company(corpus, index):
+    from agent import TriageAgent
+    from schema import Ticket
+
+    model = ScriptedModel([
+        call("submit_triage", status="replied", request_type="invalid", product_area="screen",
+             response="Happy to help!", justification="Replied: a thank-you note with no support request.",
+             cited_doc_ids=[]),
+    ])
+    result, _ = TriageAgent(model, corpus, index).triage(Ticket(row=1, issue="Thank you for helping me", subject="", company="None"))
+    assert result.source == "agent" and result.decision.product_area == ""

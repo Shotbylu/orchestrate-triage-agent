@@ -52,8 +52,12 @@ thanks, harmful or unrelated tasks (e.g. "give me code to delete all files"), or
 usable content.
 
 # product_area
-Use the product_area of the article you relied on (returned by the tools), chosen from the list \
-for the ticket's company. Leave it empty only if the ticket is invalid and no area fits.
+product_area says what the customer's problem is about, chosen from the list for the ticket's \
+company. Usually that is the area of the article you relied on, but classify by the customer's \
+underlying concern when it differs from where the answer happens to live (for example, deleting a \
+chat because it holds private information is a privacy concern). Use a travel area only when the \
+ticket is about travel. Leave it empty when the ticket is not about any product area: thanks or \
+greetings, off-topic questions, or a whole-site outage where no company is named.
 
 # response (customer-facing)
 - Write in the customer's language. Be direct, warm and concise. Use numbered steps for procedures.
