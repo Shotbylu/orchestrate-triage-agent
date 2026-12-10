@@ -31,3 +31,9 @@ data/index/
 data/embeddings/
 *.sqlite
 *.db
+
+.venv/
+.cache/
+runs/
+__pycache__/
+.pytest_cache/

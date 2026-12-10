@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support Triage Agent</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #e2e0d8;
+    --accent: #1f5c4d; --replied: #1f6b45; --replied-bg: #e6f2ea; --esc: #8a4b08; --esc-bg: #fbefdc;
+    --flag: #7a2e2e; --flag-bg: #f7e6e4; --radius: 10px;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.5; }
+  header { max-width: 1120px; margin: 0 auto; padding: 32px 24px 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
+  #health { font-size: 13px; color: var(--muted); }
+  #health b { color: var(--ink); font-weight: 600; }
+  main { max-width: 1120px; margin: 0 auto; padding: 16px 24px 48px; display: grid; grid-template-columns: 400px 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+  label:first-child { margin-top: 0; }
+  select, input, textarea { width: 100%; font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
+  textarea { min-height: 150px; resize: vertical; }
+  select:focus, input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  button { margin-top: 16px; width: 100%; font: inherit; font-weight: 600; font-size: 14px; padding: 11px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: progress; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  #empty { color: var(--muted); font-size: 14px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  .chip { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: #efeee8; color: var(--ink); }
+  .chip.replied { background: var(--replied-bg); color: var(--replied); }
+  .chip.escalated { background: var(--esc-bg); color: var(--esc); }
+  .chip.flag { background: var(--flag-bg); color: var(--flag); }
+  h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 0 6px; }
+  h2:first-of-type { margin-top: 0; }
+  .response { white-space: pre-wrap; font-size: 15px; }
+  .just { font-size: 14px; }
+  ol.steps { padding-left: 20px; margin: 0; font-size: 13px; color: var(--muted); }
+  ol.steps code { color: var(--ink); font-size: 12px; }
+  ul.cites { padding-left: 18px; margin: 0; font-size: 14px; }
+  a { color: var(--accent); }
+  .error { color: var(--flag); font-size: 14px; }
+  .meta { font-size: 12px; color: var(--muted); margin-top: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Support Triage Agent</h1>
+    <div class="sub">HackerRank · Claude · Visa. Answers only from the support corpus and escalates what it shouldn't guess.</div>
+  </div>
+  <div id="health">Checking server…</div>
+</header>
+<main>
+  <section>
+    <form id="form">
+      <label for="sample">Example ticket</label>
+      <select id="sample"><option value="">Write your own…</option></select>
+      <label for="company">Company</label>
+      <select id="company">
+        <option>HackerRank</option><option>Claude</option><option>Visa</option><option value="None">None / unknown</option>
+      </select>
+      <label for="subject">Subject</label>
+      <input id="subject" maxlength="300" autocomplete="off">
+      <label for="issue">Ticket</label>
+      <textarea id="issue" maxlength="4000" required placeholder="Describe the problem as a customer would…"></textarea>
+      <div id="codeWrap" hidden>
+        <label for="code">Access code</label>
+        <input id="code" type="password" autocomplete="off">
+      </div>
+      <button id="go" type="submit">Triage ticket</button>
+      <div class="hint">The agent searches the corpus, reads articles, then submits a decision that code validates. Takes 10–60 s.</div>
+    </form>
+  </section>
+  <section id="out">
+    <p id="empty">Pick an example or write a ticket, then run triage. You will see the decision, the customer reply, why it was routed that way, the articles it relied on, and each tool call the agent made.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, text) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+let samples = [];
+
+async function loadHealth() {
+  try {
+    const h = await (await fetch("/api/health")).json();
+    $("health").replaceChildren(
+      document.createTextNode("Model "), el("b", {}, h.model.split("/").pop()),
+      document.createTextNode(` · ${h.documents} articles · key `),
+      el("b", {}, h.key_configured ? "configured" : "missing"));
+    $("codeWrap").hidden = !h.access_code_required;
+    if (!h.key_configured) $("go").textContent = "Triage ticket (server key missing)";
+  } catch { $("health").textContent = "Server unreachable"; }
+}
+
+async function loadSamples() {
+  samples = await (await fetch("/api/samples")).json();
+  samples.forEach((s, i) => {
+    $("sample").append(el("option", { value: String(i) }, `${s.company}: ${(s.subject || s.issue).slice(0, 60)}`));
+  });
+}
+
+$("sample").addEventListener("change", (e) => {
+  const s = samples[Number(e.target.value)];
+  if (!s) return;
+  $("company").value = s.company; $("subject").value = s.subject; $("issue").value = s.issue;
+});
+
+function renderResult(r) {
+  const chips = el("div", { class: "row" });
+  chips.append(el("span", { class: `chip ${r.status}` }, r.status));
+  chips.append(el("span", { class: "chip" }, r.request_type));
+  if (r.product_area) chips.append(el("span", { class: "chip" }, r.product_area));
+  r.risk_flags.forEach((f) => chips.append(el("span", { class: "chip flag" }, f)));
+  if (r.prompt_injection) chips.append(el("span", { class: "chip flag" }, "prompt injection"));
+
+  const parts = [chips, el("h2", {}, "Reply to customer"), el("div", { class: "response" }, r.response),
+    el("h2", {}, "Justification"), el("div", { class: "just" }, r.justification)];
+  if (r.citations.length) {
+    const ul = el("ul", { class: "cites" });
+    r.citations.forEach((c) => {
+      const li = el("li");
+      li.append(c.url ? el("a", { href: c.url, target: "_blank", rel: "noopener" }, c.title) : el("span", {}, c.title));
+      ul.append(li);
+    });
+    parts.push(el("h2", {}, "Articles relied on"), ul);
+  }
+  const ol = el("ol", { class: "steps" });
+  r.steps.forEach((s) => {
+    const li = el("li");
+    li.append(el("code", {}, s.tool), document.createTextNode(" " + JSON.stringify(s.args).slice(0, 140)));
+    ol.append(li);
+  });
+  parts.push(el("h2", {}, "Agent steps"), ol);
+  const notes = [`${r.seconds}s`, r.source === "fallback" ? "safe fallback used" : "validated agent decision"];
+  if (r.rejections.length) notes.push(`${r.rejections.length} submission(s) rejected by validators and corrected`);
+  if (r.forced_escalation) notes.push("escalation forced by the deterministic risk gate");
+  parts.push(el("div", { class: "meta" }, notes.join(" · ")));
+  $("out").replaceChildren(...parts);
+}
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("go"); btn.disabled = true; const label = btn.textContent; btn.textContent = "Working…";
+  $("out").replaceChildren(el("p", { id: "empty" }, "Searching the corpus and drafting a decision…"));
+  try {
+    const res = await fetch("/api/triage", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-access-code": $("code").value },
+      body: JSON.stringify({ issue: $("issue").value, subject: $("subject").value, company: $("company").value }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${res.status})`);
+    renderResult(body);
+  } catch (err) {
+    $("out").replaceChildren(el("p", { class: "error" }, err.message));
+  } finally { btn.disabled = false; btn.textContent = label; }
+});
+
+loadHealth(); loadSamples();
+</script>
+</body>
+</html>
