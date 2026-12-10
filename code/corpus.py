@@ -17,6 +17,9 @@ AREA_ALIASES = {
     "privacy_and_legal": "privacy",
     "consumer": "general_support",
     "support": "general_support",
+    # The labelled sample files lost/stolen traveller's cheques under travel
+    # support, matching where Visa's own site places them.
+    "travelers_cheques": "travel_support",
 }
 MAX_CHUNK_CHARS = 1600
 MIN_CHUNK_CHARS = 200

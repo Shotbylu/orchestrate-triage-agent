@@ -293,3 +293,87 @@ def test_corrupt_cache_entry_is_a_miss(tmp_path):
     assert NvidiaChatModel._read_cache(bad) is None
     NvidiaChatModel._write_cache(bad, {"content": "ok", "tool_calls": []})
     assert NvidiaChatModel._read_cache(bad)["content"] == "ok"
+
+
+# --- provider overload handling -------------------------------------------
+
+class _FakeStatusError(Exception):
+    def __init__(self, status_code: int):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+def test_call_with_retries_waits_out_503s():
+    from llm import call_with_retries
+
+    attempts, sleeps = [], []
+
+    def flaky():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise _FakeStatusError(503)
+        return "ok"
+
+    assert call_with_retries(flaky, max_retries=5, deadline_s=1000, sleep=sleeps.append) == "ok"
+    assert len(attempts) == 3 and len(sleeps) == 2 and all(s > 0 for s in sleeps)
+
+
+def test_call_with_retries_does_not_retry_auth_errors():
+    import pytest
+    from llm import call_with_retries
+
+    calls = []
+
+    def unauthorized():
+        calls.append(1)
+        raise _FakeStatusError(401)
+
+    with pytest.raises(_FakeStatusError):
+        call_with_retries(unauthorized, max_retries=5, deadline_s=1000, sleep=lambda s: None)
+    assert len(calls) == 1
+
+
+def test_call_with_retries_respects_deadline():
+    import pytest
+    from llm import call_with_retries
+
+    now = [0.0]
+
+    def always_busy():
+        raise _FakeStatusError(503)
+
+    def fake_sleep(seconds):
+        now[0] += seconds
+
+    with pytest.raises(_FakeStatusError):
+        call_with_retries(always_busy, max_retries=50, deadline_s=30, sleep=fake_sleep, clock=lambda: now[0])
+    assert now[0] <= 30
+
+
+def test_pipeline_retries_tickets_that_hit_provider_errors(tmp_path, corpus, index, monkeypatch):
+    import pipeline
+    from agent import TriageAgent
+    from schema import Ticket
+
+    class FlakyModel:
+        def __init__(self):
+            doc = "hackerrank/settings/user-account-settings-and-preferences/5157311476-pause-subscription"
+            self.inner = ScriptedModel([
+                call("search_support_docs", query="pause subscription", company="HackerRank"),
+                call("submit_triage", status="replied", request_type="product_issue", product_area="settings",
+                     response="Go to Settings and choose Pause subscription.",
+                     justification="Replied: the pause-subscription article covers this.", cited_doc_ids=[doc]),
+            ])
+            self.failed_once = False
+
+        def complete(self, messages, tools, tool_choice):
+            if not self.failed_once:
+                self.failed_once = True
+                raise _FakeStatusError(503)
+            return self.inner.complete(messages, tools, tool_choice)
+
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: None)
+    agent = TriageAgent(FlakyModel(), corpus, index)
+    ticket = Ticket(row=1, issue="please pause our subscription", subject="", company="HackerRank")
+    [result] = pipeline.run_tickets(agent, [ticket], tmp_path, workers=1)
+    assert result.source == "agent" and result.decision.status.value == "replied"

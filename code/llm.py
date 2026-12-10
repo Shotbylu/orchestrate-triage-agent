@@ -8,7 +8,10 @@ import hashlib
 import json
 import logging
 import os
+import random
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -68,6 +71,59 @@ def turn_from_payload(payload: dict[str, object]) -> AssistantTurn:
     return AssistantTurn(content=str(payload.get("content") or ""), tool_calls=tuple(calls))
 
 
+TRANSIENT_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Provider overload, rate limits, timeouts and dropped connections are
+    worth waiting out; auth errors and bad requests are not."""
+    if getattr(exc, "status_code", None) in TRANSIENT_STATUS:
+        return True
+    return type(exc).__name__ in {"APIConnectionError", "APITimeoutError", "ConnectError", "ReadTimeout"}
+
+
+def backoff_delay(attempt: int, retry_after: float | None, base: float = 4.0, cap: float = 60.0) -> float:
+    """Exponential backoff with full jitter, so parallel workers that were
+    rejected together do not all retry in the same second."""
+    if retry_after is not None:
+        return min(cap, max(0.0, retry_after))
+    return random.uniform(base / 2, min(cap, base * 2**attempt))
+
+
+def _retry_after(exc: BaseException) -> float | None:
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        return float(headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
+def call_with_retries(
+    fn: Callable[[], object],
+    max_retries: int,
+    deadline_s: float,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> object:
+    """Run fn, retrying transient provider errors until max_retries or the
+    deadline. Shared free endpoints return 503 "queue max_wait_ms limit
+    reached" under load; the SDK's few short retries were not enough."""
+    started = clock()
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 - re-raised unless transient
+            if not is_transient(exc) or attempt >= max_retries:
+                raise
+            delay = backoff_delay(attempt, _retry_after(exc))
+            if clock() - started + delay > deadline_s:
+                raise
+            log.warning("provider error (%s), retry %d/%d in %.0fs", getattr(exc, "status_code", type(exc).__name__), attempt + 1, max_retries, delay)
+            sleep(delay)
+            attempt += 1
+
+
 class NvidiaChatModel:
     def __init__(self, settings: Settings):
         if not settings.has_api_key:
@@ -81,7 +137,7 @@ class NvidiaChatModel:
             api_key=settings.api_key,
             base_url=settings.base_url,
             timeout=settings.request_timeout_s,
-            max_retries=settings.max_retries,  # SDK retries 429/5xx/connection errors with backoff
+            max_retries=0,  # retries are handled by call_with_retries with longer, jittered backoff
         )
         self._settings = settings
         self._cache_dir = settings.cache_dir
@@ -108,7 +164,11 @@ class NvidiaChatModel:
         if cached is not None:
             return turn_from_payload(cached)
 
-        response = self._client.chat.completions.create(**request)
+        response = call_with_retries(
+            lambda: self._client.chat.completions.create(**request),
+            self._settings.max_retries,
+            self._settings.retry_deadline_s,
+        )
         message = response.choices[0].message
         payload = {
             "content": message.content or "",

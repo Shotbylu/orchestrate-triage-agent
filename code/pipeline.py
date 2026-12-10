@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,6 +71,34 @@ def write_results(path: Path, results: list[TriageResult]) -> None:
     os.replace(tmp, path)
 
 
+def _provider_failed(result: TriageResult) -> bool:
+    """Fallback caused by an exception (provider overload, timeout), as opposed
+    to a deliberate fallback after the model's answers failed validation."""
+    return result.source == "fallback" and any(n.startswith("agent error") for n in result.notes)
+
+
+def _retry_provider_failures(
+    agent: TriageAgent, results: list[TriageResult], trace_path: Path, cooldown_s: float = 30.0, passes: int = 2
+) -> list[TriageResult]:
+    """Re-run tickets that fell back because the provider failed, one at a
+    time after a cooldown, so a burst of 503s does not become escalations.
+    Cached model turns make the re-run resume where the ticket stopped."""
+    results = list(results)
+    for attempt in range(passes):
+        failed = [i for i, r in enumerate(results) if _provider_failed(r)]
+        if not failed:
+            break
+        log.warning("Retry pass %d: %d ticket(s) hit provider errors; waiting %.0fs", attempt + 1, len(failed), cooldown_s)
+        time.sleep(cooldown_s)
+        with trace_path.open("a", encoding="utf-8") as trace_file:
+            for i in failed:
+                result, trace = agent.triage(results[i].ticket)
+                trace_file.write(trace_to_json(trace, result) + "\n")
+                results[i] = result
+                log.info("row %s retried -> %s (%s)", result.ticket.row, result.decision.status.value, result.source)
+    return results
+
+
 def run_tickets(agent: TriageAgent, tickets: list[Ticket], runs_dir: Path, workers: int) -> list[TriageResult]:
     """Triage tickets concurrently; results keep input order. Each ticket is
     independent, so parallelism does not change any individual decision. The
@@ -84,6 +113,7 @@ def run_tickets(agent: TriageAgent, tickets: list[Ticket], runs_dir: Path, worke
             trace_file.flush()
             results.append(result)
             log.info("row %s -> %s (%s)", result.ticket.row, result.decision.status.value, result.source)
+    results = _retry_provider_failures(agent, results, trace_path)
     fallbacks = sum(r.source == "fallback" for r in results)
     log.warning("Triaged %d tickets (%d fallback). Trace: %s", len(results), fallbacks, trace_path)
     return results

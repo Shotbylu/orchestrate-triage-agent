@@ -23,6 +23,7 @@ class Settings:
     max_tokens: int
     request_timeout_s: float
     max_retries: int
+    retry_deadline_s: float
     workers: int
     data_dir: Path
     cache_dir: Path
@@ -69,7 +70,8 @@ def load_settings() -> Settings:
         max_steps=_env_int("AGENT_MAX_STEPS", 8),
         max_tokens=_env_int("AGENT_MAX_TOKENS", 4096),
         request_timeout_s=float(os.environ.get("AGENT_TIMEOUT_S", "120")),
-        max_retries=_env_int("AGENT_MAX_RETRIES", 4),
+        max_retries=_env_int("AGENT_MAX_RETRIES", 8),
+        retry_deadline_s=float(os.environ.get("AGENT_RETRY_DEADLINE_S", "600")),
         workers=_env_int("AGENT_WORKERS", 4),
         data_dir=Path(os.environ.get("AGENT_DATA_DIR", REPO_ROOT / "data")),
         cache_dir=Path(os.environ.get("AGENT_CACHE_DIR", REPO_ROOT / ".cache" / "llm")),
